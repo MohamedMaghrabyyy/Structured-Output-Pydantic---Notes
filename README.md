@@ -68,203 +68,80 @@ It uses constraints (such as a JSON Schema or regular expression) to prevent the
 - This makes it particularly suitable for self-hosted and open-weight models.
 - Usually cannot be applied directly to closed-source APIs that don't expose the necessary generation controls.
 
-## 1. JSON Schema
+# Instructor
 
-**JSON Schema** is a standard for defining and validating the structure and constraints of JSON data.
+Reprompting libraries such as Instructor are used to work with APIs that don't provide structured output, or only provide it for some models (e.g. Together AI). The model used must be instruction-tuned, though.
 
-It specifies what fields an object should contain, their data types, which fields are required, and additional constraints such as minimum values or string formats.
+> **Instruction-tuned models:** A base model is pretrained on large amounts of text to predict the next token, so it just continues whatever text it's given. An instruction-tuned model is a base model that was further trained on *instruction → response* examples, so it follows requests instead of continuing them. Reprompting relies on the model following instructions like "return JSON" and "fix this validation error", so base models don't work well.
+>
+> On Hugging Face, for example, `Llama-3-8B` is the base model and `Llama-3-8B-Instruct` is the instruction-tuned one.
 
-**Example:**
+## How it works
 
-Suppose we want a JSON object representing a user:
+It's a wrapper around the model provider, and it has adapters for different standards (the OpenAI SDK standard and others like Anthropic, Gemini, and Ollama).
 
-```json
-{
-  "name": "Ahmed",
-  "age": 24,
-  "email": "ahmed@example.com"
-}
-```
+It has a field called `response_model` that takes a Pydantic model. In OpenAI it's called `response_format`, but `create()` takes a JSON Schema dict, not a Pydantic model.
 
-We can define its JSON Schema as follows:
+Instructor converts the Pydantic model into a JSON Schema and sends it using the best method the provider supports:
 
-```json
-{
-  "type": "object",
-  "properties": {
-    "name": {
-      "type": "string"
-    },
-    "age": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "email": {
-      "type": "string",
-      "format": "email"
-    }
-  },
-  "required": ["name", "age", "email"],
-  "additionalProperties": false
-}
-```
+- **TOOLS**: sends the schema as a tool definition (the default for OpenAI).
+- **JSON_SCHEMA**: uses the provider's native schema enforcement.
+- **JSON**: uses the provider's JSON mode.
+- **MD_JSON**: asks for JSON inside a markdown code block. This works with almost any model, which is why Instructor supports so many providers.
 
-This schema ensures that:
-- `name` must be a string.
-- `age` must be a non-negative integer.
-- `email` must be a string with an email format.
-- All three fields are required.
-- No additional fields are allowed.
+The validation and retrying happen locally in Python, not in the API, so reprompting works with any provider.
 
-**Note:** JSON Schema defines the expected structure; it doesn't automatically validate anything. A validator or an API implementing schema enforcement must apply it.
-
----
-
-## 2. Pydantic
-
-**Pydantic** is a Python library for data validation and parsing using Python type annotations.
-
-Instead of manually defining validation rules or writing parsers, you define Python classes with typed fields, and Pydantic handles validating incoming data against those definitions.
-
-It can also generate JSON Schema from your models.
-
-**Example:**
-
-```python
-from pydantic import BaseModel, Field, EmailStr
-
-class User(BaseModel):
-    name: str
-    age: int = Field(ge=0)
-    email: EmailStr
-
-# Parse and validate incoming data
-user = User(
-    name="Ahmed",
-    age=24,
-    email="ahmed@example.com"
-)
-
-print(user.name)
-print(user.model_dump())
-```
-
-If we try passing an invalid age or email, Pydantic raises a `ValidationError`.
-
-We can also generate a JSON Schema from the model:
-
-```python
-schema = User.model_json_schema()
-print(schema)
-```
-
-### How they relate to structured output
-
-- **JSON Schema:** Defines the expected JSON structure and constraints.
-- **Pydantic:** Defines data models in Python and validates data against them. It can also generate JSON Schema.
-- **LLM structured output:** We can use a Pydantic model to define the desired output, convert it into JSON Schema, and pass that schema to an LLM provider or a library such as Instructor.
-
-In other words, Pydantic makes it convenient to define and validate structured data in Python, while JSON Schema provides a standardized way to describe that structure across different systems.
-
-# OpenAI Structured Output & Tools Notes
+# OpenAI API Details
 
 ## JSON Mode
-- Turned on with a **field**: `response_format={"type": "json_object"}`
-- You **also** need to mention "JSON" in the messages (usually the system prompt), otherwise the API errors.
-- Guarantees **valid JSON only**. It doesn't guarantee your keys, types, or nesting.
-- Basically legacy now. Use it only when the output shape is dynamic or the model doesn't support Structured Outputs.
 
-```python
-resp = client.chat.completions.create(
-    model="...",
-    response_format={"type": "json_object"},
-    messages=[
-        {"role": "system", "content": "Respond in JSON with keys: origin, destination, date."},
-        {"role": "user", "content": "Cairo to Hurghada on Jan 20"},
-    ],
-)
-data = json.loads(resp.choices[0].message.content)
-```
+JSON mode is enabled with a field: `response_format={"type": "json_object"}`. "JSON" must also be mentioned somewhere in the messages, or the API returns an error.
 
-## Structured Outputs (JSON Schema)
-- `response_format={"type": "json_schema", "json_schema": {...}}`
-- With `strict: True` the output **always matches the schema** (constrained decoding: invalid tokens are masked during generation).
+JSON mode only guarantees that the output is **valid JSON**. It doesn't guarantee the keys, types, or structure, so the model can rename keys, nest things differently, or ignore formats. It's mostly legacy now and is only useful when the output shape is dynamic.
 
-```python
-response_format = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "flight_info",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "flight_number": {"type": "string"},
-                "seats_left": {"type": "integer"},
-                "cabin": {"type": "string", "enum": ["economy", "business", "first"]}
-            },
-            "required": ["flight_number", "seats_left", "cabin"],
-            "additionalProperties": False
-        }
-    }
-}
-```
+## Structured Outputs
 
-### Strict mode rules
-- Root must be an **object**.
-- **Every** property must be in `required`.
-- `additionalProperties: false` on every object.
-- Optional field = still required, but nullable: `{"type": ["string", "null"]}`
-- Some JSON Schema keywords are not supported in strict mode.
+Structured Outputs uses `response_format={"type": "json_schema", "json_schema": {...}}`.
 
-### What strict guarantees
+When `strict` is `true`, OpenAI uses constrained decoding (the same idea as Outlines), so the output always matches the schema. The model can't add fields, skip fields, use wrong types, or use values outside an `enum`.
 
-| | `strict: false` / JSON mode | `strict: true` |
-|---|---|---|
-| Invent extra fields | Possible | Impossible |
-| Skip fields | Possible | Impossible |
-| Wrong types | Possible | Impossible |
-| Values outside `enum` | Possible | Impossible |
-| **Wrong values** (made-up IDs) | Possible | **Still possible** |
+Strict mode has some rules:
+- The root must be an object.
+- Every property must be listed in `required`.
+- `additionalProperties` must be `false` on every object.
+- Optional fields are still required but nullable: `{"type": ["string", "null"]}`.
+- Not all JSON Schema keywords are supported.
 
-→ Strict guarantees the **shape**, not the **truth**. Still validate values yourself.
-→ If the model refuses, you get `message.refusal` instead of JSON.
+Strict mode guarantees the **shape**, not the **values**. The model can still return a well-formed but made-up value (like a reservation ID that doesn't exist), so values still need to be validated in code. If the model refuses a request, `message.refusal` is returned instead of the JSON.
 
-### Reusable types (`$defs` + `$ref`)
+Custom types (like a `Person`) can be defined once in `$defs` and reused with `$ref`:
+
 ```json
 {
   "type": "object",
   "properties": {
     "lead_passenger": {"$ref": "#/$defs/person"},
-    "other_passengers": {"type": "array", "items": {"$ref": "#/$defs/person"}},
-    "emergency_contact": {"anyOf": [{"$ref": "#/$defs/person"}, {"type": "null"}]}
+    "other_passengers": {"type": "array", "items": {"$ref": "#/$defs/person"}}
   },
-  "required": ["lead_passenger", "other_passengers", "emergency_contact"],
+  "required": ["lead_passenger", "other_passengers"],
   "additionalProperties": false,
   "$defs": {
     "person": {
       "type": "object",
       "properties": {
-        "first_name": {"type": "string"},
+        "name": {"type": "string"},
         "age": {"type": "integer"}
       },
-      "required": ["first_name", "age"],
+      "required": ["name", "age"],
       "additionalProperties": false
     }
   }
 }
 ```
-- `#` = root of the schema → `#/$defs/person`
-- Recursion works (a `$ref` to `person` inside `person`).
-- Nullable `$ref` → use `anyOf` with `null`.
-
-### `response_format` and Pydantic
-- `.create()` → takes a **JSON schema dict only**.
-- The raw HTTP API only ever receives JSON. Pydantic is a Python-side convenience.
 
 ## Tools (Function Calling)
-- `tools` = a list. Each entry is an envelope (`type`, `name`, `description`); the **JSON schema goes in `parameters`**.
-- The model sees the name, description, and parameter descriptions, so they're part of the prompt.
+
+The `tools` field takes a list of tools. Each tool is an envelope with a type, name, and description, and the JSON Schema goes in the `parameters` field:
 
 ```python
 tools = [
@@ -281,81 +158,12 @@ tools = [
             },
             "strict": True
         }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_reservation",
-            "description": "Cancel a reservation. Only call after the user confirms.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "reservation_id": {"type": "string"},
-                    "reason": {"type": "string", "enum": ["change_of_plan", "airline_cancelled_flight", "other"]}
-                },
-                "required": ["reservation_id", "reason"],
-                "additionalProperties": False
-            },
-            "strict": True
-        }
     }
 ]
 ```
 
-### The model doesn't run tools, you do
-```python
-msg = resp.choices[0].message
-if msg.tool_calls:
-    messages.append(msg)  # append the assistant message with tool_calls FIRST
-    for call in msg.tool_calls:
-        args = json.loads(call.function.arguments)   # arguments is a STRING
-        result = TOOL_REGISTRY[call.function.name](**args)
-        messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
-```
+The model sees the tool names, descriptions, and parameter descriptions, so they act as part of the prompt.
 
-### Tools + `response_format` together
-- Tools handle actions; `response_format` constrains only the **final text answer**.
-- While the model is calling tools, `content` is usually empty and the schema doesn't apply.
-- Set `parallel_tool_calls=False` with strict schemas (parallel calls may not match strict schemas).
+The model doesn't run the tools. It returns `tool_calls`, where `function.arguments` is a JSON **string** that needs `json.loads`. The code runs the function and sends the result back as a message with `"role": "tool"` and the matching `tool_call_id`. The assistant message containing the `tool_calls` must be appended to the messages before the tool results.
 
-> **Responses API difference:** the tool envelope is flat (`{"type": "function", "name": ..., "parameters": ...}`) and `response_format` moves to `text.format`.
-
-## JSON Basics
-- `json.loads(str)` → Python object; `json.dumps(obj)` → string. (`load`/`dump` = same but with files.)
-- Invalid JSON → `json.JSONDecodeError`.
-
-| JSON | Python |
-|---|---|
-| object `{}` | `dict` |
-| array `[]` | `list` |
-| string | `str` |
-| number | `int` / `float` |
-| `true` / `false` | `True` / `False` |
-| `null` | `None` |
-
-- A **JSON object** becomes a Python `dict`. A **Python object** is any value (everything in Python is an object).
-- JSON's top level can be any value (object, array, string, number, null), but it's usually an object. OpenAI requires an object root, so wrap lists: `{"flights": [...]}`.
-- `json.loads` gives dicts (`d["key"]`), not class instances (`obj.key`).
-
-## Instruction-Tuned Models
-- **Base model**: pretrained on internet text to predict the next token, so it just continues text.
-- **Instruction-tuned**: further trained on *instruction → response* examples, so it follows requests (and chat formatting comes from this).
-- Usually followed by **preference tuning** (RLHF / DPO).
-- On Hugging Face: `Llama-3-8B` = base, `Llama-3-8B-Instruct` = instruction-tuned.
-- Tool calling and structured output work well because models were trained on those formats.
-
-## Reprompting Libraries (Instructor)
-- A wrapper around the provider with adapters (OpenAI, Anthropic, Gemini, Ollama, ...).
-- Takes a Pydantic model in `response_model`.
-- Sends it using whatever the provider supports: `TOOLS`, `JSON_SCHEMA`, `JSON`, or `MD_JSON` (JSON in a markdown block, works with almost any model).
-- Validates the output with Pydantic; on failure it **sends the error back and retries**, which is provider-agnostic.
-- The model must be instruction-tuned so it can follow the "fix this" instructions.
-
-## Reprompting vs. Constrained Generation
-
-| | Reprompting (Instructor) | Constrained (OpenAI strict, Outlines) |
-|---|---|---|
-| Mechanism | Validate after, retry | Mask invalid tokens while generating |
-| Shape guaranteed | Eventually (or gives up) | Always |
-| Validates values | Yes (Pydantic validators) | Shape only |
-| Works with | Any API/model | Provider support, or local models with logit access |
+Tools and `response_format` can be used together. The tools handle the actions, and `response_format` only applies to the final text answer. With strict schemas, `parallel_tool_calls=False` should be set, because parallel tool calls may not match strict schemas.
