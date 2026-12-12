@@ -67,3 +67,101 @@ It uses constraints (such as a JSON Schema or regular expression) to prevent the
 - Generally requires access to the model's decoding process and logits.
 - This makes it particularly suitable for self-hosted and open-weight models.
 - Usually cannot be applied directly to closed-source APIs that don't expose the necessary generation controls.
+
+## 1. JSON Schema
+
+**JSON Schema** is a standard for defining and validating the structure and constraints of JSON data.
+
+It specifies what fields an object should contain, their data types, which fields are required, and additional constraints such as minimum values or string formats.
+
+**Example:**
+
+Suppose we want a JSON object representing a user:
+
+```json
+{
+  "name": "Ahmed",
+  "age": 24,
+  "email": "ahmed@example.com"
+}
+```
+
+We can define its JSON Schema as follows:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "age": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "email": {
+      "type": "string",
+      "format": "email"
+    }
+  },
+  "required": ["name", "age", "email"],
+  "additionalProperties": false
+}
+```
+
+This schema ensures that:
+- `name` must be a string.
+- `age` must be a non-negative integer.
+- `email` must be a string with an email format.
+- All three fields are required.
+- No additional fields are allowed.
+
+**Note:** JSON Schema defines the expected structure; it doesn't automatically validate anything. A validator or an API implementing schema enforcement must apply it.
+
+---
+
+## 2. Pydantic
+
+**Pydantic** is a Python library for data validation and parsing using Python type annotations.
+
+Instead of manually defining validation rules or writing parsers, you define Python classes with typed fields, and Pydantic handles validating incoming data against those definitions.
+
+It can also generate JSON Schema from your models.
+
+**Example:**
+
+```python
+from pydantic import BaseModel, Field, EmailStr
+
+class User(BaseModel):
+    name: str
+    age: int = Field(ge=0)
+    email: EmailStr
+
+# Parse and validate incoming data
+user = User(
+    name="Ahmed",
+    age=24,
+    email="ahmed@example.com"
+)
+
+print(user.name)
+print(user.model_dump())
+```
+
+If we try passing an invalid age or email, Pydantic raises a `ValidationError`.
+
+We can also generate a JSON Schema from the model:
+
+```python
+schema = User.model_json_schema()
+print(schema)
+```
+
+### How they relate to structured output
+
+- **JSON Schema:** Defines the expected JSON structure and constraints.
+- **Pydantic:** Defines data models in Python and validates data against them. It can also generate JSON Schema.
+- **LLM structured output:** We can use a Pydantic model to define the desired output, convert it into JSON Schema, and pass that schema to an LLM provider or a library such as Instructor.
+
+In other words, Pydantic makes it convenient to define and validate structured data in Python, while JSON Schema provides a standardized way to describe that structure across different systems.
