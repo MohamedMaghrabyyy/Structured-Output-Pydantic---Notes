@@ -165,3 +165,197 @@ print(schema)
 - **LLM structured output:** We can use a Pydantic model to define the desired output, convert it into JSON Schema, and pass that schema to an LLM provider or a library such as Instructor.
 
 In other words, Pydantic makes it convenient to define and validate structured data in Python, while JSON Schema provides a standardized way to describe that structure across different systems.
+
+# OpenAI Structured Output & Tools Notes
+
+## JSON Mode
+- Turned on with a **field**: `response_format={"type": "json_object"}`
+- You **also** need to mention "JSON" in the messages (usually the system prompt), otherwise the API errors.
+- Guarantees **valid JSON only**. It doesn't guarantee your keys, types, or nesting.
+- Basically legacy now. Use it only when the output shape is dynamic or the model doesn't support Structured Outputs.
+
+```python
+resp = client.chat.completions.create(
+    model="...",
+    response_format={"type": "json_object"},
+    messages=[
+        {"role": "system", "content": "Respond in JSON with keys: origin, destination, date."},
+        {"role": "user", "content": "Cairo to Hurghada on Jan 20"},
+    ],
+)
+data = json.loads(resp.choices[0].message.content)
+```
+
+## Structured Outputs (JSON Schema)
+- `response_format={"type": "json_schema", "json_schema": {...}}`
+- With `strict: True` the output **always matches the schema** (constrained decoding: invalid tokens are masked during generation).
+
+```python
+response_format = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "flight_info",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "flight_number": {"type": "string"},
+                "seats_left": {"type": "integer"},
+                "cabin": {"type": "string", "enum": ["economy", "business", "first"]}
+            },
+            "required": ["flight_number", "seats_left", "cabin"],
+            "additionalProperties": False
+        }
+    }
+}
+```
+
+### Strict mode rules
+- Root must be an **object**.
+- **Every** property must be in `required`.
+- `additionalProperties: false` on every object.
+- Optional field = still required, but nullable: `{"type": ["string", "null"]}`
+- Some JSON Schema keywords are not supported in strict mode.
+
+### What strict guarantees
+
+| | `strict: false` / JSON mode | `strict: true` |
+|---|---|---|
+| Invent extra fields | Possible | Impossible |
+| Skip fields | Possible | Impossible |
+| Wrong types | Possible | Impossible |
+| Values outside `enum` | Possible | Impossible |
+| **Wrong values** (made-up IDs) | Possible | **Still possible** |
+
+→ Strict guarantees the **shape**, not the **truth**. Still validate values yourself.
+→ If the model refuses, you get `message.refusal` instead of JSON.
+
+### Reusable types (`$defs` + `$ref`)
+```json
+{
+  "type": "object",
+  "properties": {
+    "lead_passenger": {"$ref": "#/$defs/person"},
+    "other_passengers": {"type": "array", "items": {"$ref": "#/$defs/person"}},
+    "emergency_contact": {"anyOf": [{"$ref": "#/$defs/person"}, {"type": "null"}]}
+  },
+  "required": ["lead_passenger", "other_passengers", "emergency_contact"],
+  "additionalProperties": false,
+  "$defs": {
+    "person": {
+      "type": "object",
+      "properties": {
+        "first_name": {"type": "string"},
+        "age": {"type": "integer"}
+      },
+      "required": ["first_name", "age"],
+      "additionalProperties": false
+    }
+  }
+}
+```
+- `#` = root of the schema → `#/$defs/person`
+- Recursion works (a `$ref` to `person` inside `person`).
+- Nullable `$ref` → use `anyOf` with `null`.
+
+### `response_format` and Pydantic
+- `.create()` → takes a **JSON schema dict only**.
+- The raw HTTP API only ever receives JSON. Pydantic is a Python-side convenience.
+
+## Tools (Function Calling)
+- `tools` = a list. Each entry is an envelope (`type`, `name`, `description`); the **JSON schema goes in `parameters`**.
+- The model sees the name, description, and parameter descriptions, so they're part of the prompt.
+
+```python
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_reservation_details",
+            "description": "Get full details of a reservation by its ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {"reservation_id": {"type": "string"}},
+                "required": ["reservation_id"],
+                "additionalProperties": False
+            },
+            "strict": True
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_reservation",
+            "description": "Cancel a reservation. Only call after the user confirms.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reservation_id": {"type": "string"},
+                    "reason": {"type": "string", "enum": ["change_of_plan", "airline_cancelled_flight", "other"]}
+                },
+                "required": ["reservation_id", "reason"],
+                "additionalProperties": False
+            },
+            "strict": True
+        }
+    }
+]
+```
+
+### The model doesn't run tools, you do
+```python
+msg = resp.choices[0].message
+if msg.tool_calls:
+    messages.append(msg)  # append the assistant message with tool_calls FIRST
+    for call in msg.tool_calls:
+        args = json.loads(call.function.arguments)   # arguments is a STRING
+        result = TOOL_REGISTRY[call.function.name](**args)
+        messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
+```
+
+### Tools + `response_format` together
+- Tools handle actions; `response_format` constrains only the **final text answer**.
+- While the model is calling tools, `content` is usually empty and the schema doesn't apply.
+- Set `parallel_tool_calls=False` with strict schemas (parallel calls may not match strict schemas).
+
+> **Responses API difference:** the tool envelope is flat (`{"type": "function", "name": ..., "parameters": ...}`) and `response_format` moves to `text.format`.
+
+## JSON Basics
+- `json.loads(str)` → Python object; `json.dumps(obj)` → string. (`load`/`dump` = same but with files.)
+- Invalid JSON → `json.JSONDecodeError`.
+
+| JSON | Python |
+|---|---|
+| object `{}` | `dict` |
+| array `[]` | `list` |
+| string | `str` |
+| number | `int` / `float` |
+| `true` / `false` | `True` / `False` |
+| `null` | `None` |
+
+- A **JSON object** becomes a Python `dict`. A **Python object** is any value (everything in Python is an object).
+- JSON's top level can be any value (object, array, string, number, null), but it's usually an object. OpenAI requires an object root, so wrap lists: `{"flights": [...]}`.
+- `json.loads` gives dicts (`d["key"]`), not class instances (`obj.key`).
+
+## Instruction-Tuned Models
+- **Base model**: pretrained on internet text to predict the next token, so it just continues text.
+- **Instruction-tuned**: further trained on *instruction → response* examples, so it follows requests (and chat formatting comes from this).
+- Usually followed by **preference tuning** (RLHF / DPO).
+- On Hugging Face: `Llama-3-8B` = base, `Llama-3-8B-Instruct` = instruction-tuned.
+- Tool calling and structured output work well because models were trained on those formats.
+
+## Reprompting Libraries (Instructor)
+- A wrapper around the provider with adapters (OpenAI, Anthropic, Gemini, Ollama, ...).
+- Takes a Pydantic model in `response_model`.
+- Sends it using whatever the provider supports: `TOOLS`, `JSON_SCHEMA`, `JSON`, or `MD_JSON` (JSON in a markdown block, works with almost any model).
+- Validates the output with Pydantic; on failure it **sends the error back and retries**, which is provider-agnostic.
+- The model must be instruction-tuned so it can follow the "fix this" instructions.
+
+## Reprompting vs. Constrained Generation
+
+| | Reprompting (Instructor) | Constrained (OpenAI strict, Outlines) |
+|---|---|---|
+| Mechanism | Validate after, retry | Mask invalid tokens while generating |
+| Shape guaranteed | Eventually (or gives up) | Always |
+| Validates values | Yes (Pydantic validators) | Shape only |
+| Works with | Any API/model | Provider support, or local models with logit access |
