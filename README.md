@@ -195,6 +195,12 @@ We can also use more expressive formal grammars, such as Context-Free Grammars (
 
 ### Generating Regex Automatically
 
+Sometimes writing a regex manually can be particularly difficult.
+
+Instead, we can provide a natural-language description of the desired output and specify additional constraints, such as the number of sentences or numbers.
+
+A regex generator can then generate a regex that describes the required format, which can be used to constrain the model's generation.
+
 ## `.create()` vs `.parse()` (OpenAI Python SDK)
 
 | | `.create()` | `.parse()` |
