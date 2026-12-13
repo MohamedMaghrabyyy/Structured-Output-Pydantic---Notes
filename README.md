@@ -195,6 +195,30 @@ We can also use more expressive formal grammars, such as Context-Free Grammars (
 
 ### Generating Regex Automatically
 
+## `.create()` vs `.parse()` (OpenAI Python SDK)
+
+| | `.create()` | `.parse()` |
+|---|---|---|
+| `response_format` takes | JSON Schema dict only | Pydantic class **or** dict |
+| Passing a Pydantic class | Error, tells you to use `.parse()` | Converted to a JSON Schema automatically |
+| What you get back | `message.content` (string) | `message.content` (string) **+** `message.parsed` (Pydantic object) |
+| Need to `json.loads` yourself | Yes | No, the SDK does it |
+
+`.parse()` is a wrapper around `.create()`. It converts the Pydantic class to a JSON Schema dict, calls `.create()`, then runs `json.loads` and Pydantic validation on the response.
+
+```python
+# .create(): schema dict in, string out
+resp = client.chat.completions.create(..., response_format={"type": "json_schema", "json_schema": {...}})
+data = json.loads(resp.choices[0].message.content)   # dict
+
+# .parse(): Pydantic class in, Pydantic object out
+resp = client.chat.completions.parse(..., response_format=Person)
+person = resp.choices[0].message.parsed               # Person object
+```
+
+> The model always returns a **string**, even with structured output. The JSON is guaranteed to be valid and to match the schema, but converting it into a dict/object always happens locally (in your code or the SDK).
+
+> `json.parse` doesn't exist in Python (that's JavaScript). The Python equivalent is `json.loads`.
 Sometimes writing a regex manually can be particularly difficult.
 
 Instead, we can provide a natural-language description of the desired output and specify additional constraints, such as the number of sentences or numbers.
