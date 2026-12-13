@@ -167,3 +167,36 @@ The model sees the tool names, descriptions, and parameter descriptions, so they
 The model doesn't run the tools. It returns `tool_calls`, where `function.arguments` is a JSON **string** that needs `json.loads`. The code runs the function and sends the result back as a message with `"role": "tool"` and the matching `tool_call_id`. The assistant message containing the `tool_calls` must be appended to the messages before the tool results.
 
 Tools and `response_format` can be used together. The tools handle the actions, and `response_format` only applies to the final text answer. With strict schemas, `parallel_tool_calls=False` should be set, because parallel tool calls may not match strict schemas.
+
+### How Outlines Works
+
+Outlines is a structured generation library that uses constrained decoding to limit the tokens (logits) the model can select during generation.
+
+One way to understand this is through a **Finite State Machine (FSM)**:
+
+- Each state represents the current position in the generation process.
+- Depending on the current state, there is a set of valid tokens that can be generated next.
+- Tokens that violate the defined constraints are masked out (their logits are effectively set to negative infinity).
+- The model can only select from the remaining valid tokens.
+
+This is the core idea behind Outlines: **constraining token selection during generation rather than validating and correcting the output afterward.**
+
+### What Can We Use It For?
+
+Regular expressions can describe many formally defined text patterns, allowing us to constrain generation to formats such as:
+
+- Phone numbers.
+- Email addresses.
+- JSON.
+- CSV.
+- Other structured text formats.
+
+We can also use more expressive formal grammars, such as Context-Free Grammars (CFGs), to describe more complex structures, including programming languages.
+
+### Generating Regex Automatically
+
+Sometimes writing a regex manually can be particularly difficult.
+
+Instead, we can provide a natural-language description of the desired output and specify additional constraints, such as the number of sentences or numbers.
+
+A regex generator can then generate a regex that describes the required format, which can be used to constrain the model's generation.
