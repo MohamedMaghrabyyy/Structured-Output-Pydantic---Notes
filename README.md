@@ -168,7 +168,7 @@ The model doesn't run the tools. It returns `tool_calls`, where `function.argume
 
 Tools and `response_format` can be used together. The tools handle the actions, and `response_format` only applies to the final text answer. With strict schemas, `parallel_tool_calls=False` should be set, because parallel tool calls may not match strict schemas.
 
-### How Outlines Works
+# How Outlines Works
 
 Outlines is a structured generation library that uses constrained decoding to limit the tokens (logits) the model can select during generation.
 
