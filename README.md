@@ -1,6 +1,3 @@
-# Structured-Output-Pydantic---Notes
-My notes on the Structured output and Pydantic courses on deeplearning.ai
-
 # Structured Output
 
 Dealing with free-form text in a chat session is relatively easy because we, as humans, can understand and extract the information we need from natural language.
